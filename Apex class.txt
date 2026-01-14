@@ -1,0 +1,227 @@
+/**
+ * @description Service class to handle Part to Product synchronization logic
+ * Implements business logic for finding/creating Products and linking them to Parts
+ * Follows SOLID principles and Separation of Concerns
+ */
+public with sharing class PartToProductService {
+    
+    /**
+     * @description Process parts and sync them with products
+     * @param parts List of Part records to process
+     * @return Map of Part Id to Product Id for successful syncs
+     */
+    public static Map<Id, Id> syncPartsWithProducts(List<SQX_Part__c> parts) {
+        Map<Id, Id> partToProductMap = new Map<Id, Id>();
+        
+        if (parts == null || parts.isEmpty()) {
+            return partToProductMap;
+        }
+        
+        // Filter only active parts without product reference
+        List<SQX_Part__c> partsToProcess = filterPartsForProcessing(parts);
+        
+        if (partsToProcess.isEmpty()) {
+            return partToProductMap;
+        }
+        
+        // Get part numbers for querying products
+        Set<String> partNumbers = extractPartNumbers(partsToProcess);
+        
+        // Query existing products
+        Map<String, Product2> existingProductsByCode = getExistingProducts(partNumbers);
+        
+        // Separate parts into those needing new products vs existing
+        List<SQX_Part__c> partsNeedingNewProducts = new List<SQX_Part__c>();
+        List<SQX_Part__c> partsWithExistingProducts = new List<SQX_Part__c>();
+        
+        for (SQX_Part__c part : partsToProcess) {
+            if (existingProductsByCode.containsKey(part.Part_Number__c)) {
+                partsWithExistingProducts.add(part);
+            } else {
+                partsNeedingNewProducts.add(part);
+            }
+        }
+        
+        // Create new products for parts that don't have matching products
+        Map<String, Id> newProductIds = createProductsForParts(partsNeedingNewProducts);
+        
+        // Update parts with product references
+        updatePartsWithProducts(partsWithExistingProducts, existingProductsByCode, partToProductMap);
+        updatePartsWithNewProducts(partsNeedingNewProducts, newProductIds, partToProductMap);
+        
+        return partToProductMap;
+    }
+    
+    /**
+     * @description Filter parts that need processing
+     * Only active parts without existing product reference
+     */
+    private static List<SQX_Part__c> filterPartsForProcessing(List<SQX_Part__c> parts) {
+        List<SQX_Part__c> filtered = new List<SQX_Part__c>();
+        
+        for (SQX_Part__c part : parts) {
+            if (part.Active__c && part.Product__c == null && String.isNotBlank(part.Part_Number__c)) {
+                filtered.add(part);
+            }
+        }
+        
+        return filtered;
+    }
+    
+    /**
+     * @description Extract part numbers from parts list
+     */
+    private static Set<String> extractPartNumbers(List<SQX_Part__c> parts) {
+        Set<String> partNumbers = new Set<String>();
+        
+        for (SQX_Part__c part : parts) {
+            if (String.isNotBlank(part.Part_Number__c)) {
+                partNumbers.add(part.Part_Number__c);
+            }
+        }
+        
+        return partNumbers;
+    }
+    
+    /**
+     * @description Query existing products by product code
+     * @param productCodes Set of product codes to search
+     * @return Map of ProductCode to Product2 record
+     */
+    private static Map<String, Product2> getExistingProducts(Set<String> productCodes) {
+        Map<String, Product2> productsByCode = new Map<String, Product2>();
+        
+        if (productCodes.isEmpty()) {
+            return productsByCode;
+        }
+        
+        List<Product2> products = [
+            SELECT Id, ProductCode, Name
+            FROM Product2
+            WHERE ProductCode IN :productCodes
+            LIMIT 10000
+        ];
+        
+        for (Product2 prod : products) {
+            if (String.isNotBlank(prod.ProductCode)) {
+                productsByCode.put(prod.ProductCode, prod);
+            }
+        }
+        
+        return productsByCode;
+    }
+    
+    /**
+     * @description Create new products for parts that don't have matching products
+     * @param parts List of parts needing new products
+     * @return Map of Part Number to newly created Product Id
+     */
+    private static Map<String, Id> createProductsForParts(List<SQX_Part__c> parts) {
+        Map<String, Id> partNumberToProductId = new Map<String, Id>();
+        
+        if (parts == null || parts.isEmpty()) {
+            return partNumberToProductId;
+        }
+        
+        List<Product2> newProducts = new List<Product2>();
+        
+        for (SQX_Part__c part : parts) {
+            Product2 newProduct = new Product2(
+                Name = part.Name,
+                ProductCode = part.Part_Number__c,
+                IsActive = true
+            );
+            newProducts.add(newProduct);
+        }
+        
+        if (!newProducts.isEmpty()) {
+            try {
+                insert newProducts;
+                
+                // Map part numbers to product IDs
+                for (Product2 prod : newProducts) {
+                    if (String.isNotBlank(prod.ProductCode)) {
+                        partNumberToProductId.put(prod.ProductCode, prod.Id);
+                    }
+                }
+            } catch (DmlException e) {
+                System.debug('Error creating products: ' + e.getMessage());
+                throw e;
+            }
+        }
+        
+        return partNumberToProductId;
+    }
+    
+    /**
+     * @description Update parts with existing product references
+     */
+    private static void updatePartsWithProducts(
+        List<SQX_Part__c> parts, 
+        Map<String, Product2> existingProducts,
+        Map<Id, Id> partToProductMap
+    ) {
+        if (parts == null || parts.isEmpty()) {
+            return;
+        }
+        
+        List<SQX_Part__c> partsToUpdate = new List<SQX_Part__c>();
+        
+        for (SQX_Part__c part : parts) {
+            Product2 matchingProduct = existingProducts.get(part.Part_Number__c);
+            if (matchingProduct != null) {
+                SQX_Part__c partToUpdate = new SQX_Part__c(
+                    Id = part.Id,
+                    Product__c = matchingProduct.Id
+                );
+                partsToUpdate.add(partToUpdate);
+                partToProductMap.put(part.Id, matchingProduct.Id);
+            }
+        }
+        
+        if (!partsToUpdate.isEmpty()) {
+            try {
+                update partsToUpdate;
+            } catch (DmlException e) {
+                System.debug('Error updating parts with existing products: ' + e.getMessage());
+                throw e;
+            }
+        }
+    }
+    
+    /**
+     * @description Update parts with newly created product references
+     */
+    private static void updatePartsWithNewProducts(
+        List<SQX_Part__c> parts,
+        Map<String, Id> newProductIds,
+        Map<Id, Id> partToProductMap
+    ) {
+        if (parts == null || parts.isEmpty()) {
+            return;
+        }
+        
+        List<SQX_Part__c> partsToUpdate = new List<SQX_Part__c>();
+        
+        for (SQX_Part__c part : parts) {
+            Id productId = newProductIds.get(part.Part_Number__c);
+            if (productId != null) {
+                SQX_Part__c partToUpdate = new SQX_Part__c(
+                    Id = part.Id,
+                    Product__c = productId
+                );
+                partsToUpdate.add(partToUpdate);
+                partToProductMap.put(part.Id, productId);
+            }
+        }
+        
+        if (!partsToUpdate.isEmpty()) {
+            try {
+                update partsToUpdate;
+            } catch (DmlException e) {
+                System.debug('Error updating parts with new products: ' + e.getMessage());
+                throw e;
+            }
+        }
+    }
+}

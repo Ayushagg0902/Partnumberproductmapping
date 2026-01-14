@@ -1,0 +1,87 @@
+/**
+ * @description Scheduler class to run Part to Product Sync Batch daily at 6 AM GMT
+ * Implements Schedulable interface
+ */
+public class PartToProductSyncScheduler implements Schedulable {
+    
+    // Batch size - can be adjusted based on org limits and performance
+    private static final Integer BATCH_SIZE = 200;
+    
+    /**
+     * @description Execute method called by the scheduler
+     * @param sc SchedulableContext
+     */
+    public void execute(SchedulableContext sc) {
+        // Launch the batch job
+        PartToProductSyncBatch batch = new PartToProductSyncBatch();
+        Database.executeBatch(batch, BATCH_SIZE);
+    }
+    
+    /**
+     * @description Schedule the job to run daily at 6 AM GMT
+     * @return Scheduled job Id
+     */
+    public static String scheduleDaily() {
+        // Cron expression for 6 AM GMT daily
+        // Format: Seconds Minutes Hours Day_of_month Month Day_of_week Optional_year
+        // 0 0 6 * * ? = At 6:00 AM every day
+        String cronExpression = '0 0 6 * * ?';
+        String jobName = 'Part to Product Sync - Daily 6 AM GMT';
+        
+        return scheduleJob(jobName, cronExpression);
+    }
+    
+    /**
+     * @description Schedule job with custom cron expression
+     * @param jobName Name for the scheduled job
+     * @param cronExpression Cron expression for scheduling
+     * @return Scheduled job Id
+     */
+    public static String scheduleJob(String jobName, String cronExpression) {
+        // Check if job already exists and abort it
+        abortExistingJobs(jobName);
+        
+        PartToProductSyncScheduler scheduler = new PartToProductSyncScheduler();
+        return System.schedule(jobName, cronExpression, scheduler);
+    }
+    
+    /**
+     * @description Abort any existing scheduled jobs with the same name
+     * @param jobName Name of the job to abort
+     */
+    private static void abortExistingJobs(String jobName) {
+        List<CronTrigger> existingJobs = [
+            SELECT Id, CronJobDetail.Name
+            FROM CronTrigger
+            WHERE CronJobDetail.Name = :jobName
+            AND State IN ('WAITING', 'ACQUIRED', 'EXECUTING')
+        ];
+        
+        for (CronTrigger job : existingJobs) {
+            System.abortJob(job.Id);
+        }
+    }
+    
+    /**
+     * @description Utility method to run the batch immediately (for testing/manual execution)
+     * @return Batch job Id
+     */
+    public static Id runNow() {
+        PartToProductSyncBatch batch = new PartToProductSyncBatch();
+        return Database.executeBatch(batch, BATCH_SIZE);
+    }
+    
+    /**
+     * @description Get status of scheduled job
+     * @param jobName Name of the scheduled job
+     * @return List of CronTrigger records with job details
+     */
+    public static List<CronTrigger> getJobStatus(String jobName) {
+        return [
+            SELECT Id, CronJobDetail.Name, State, NextFireTime, PreviousFireTime, 
+                   StartTime, EndTime, CronExpression
+            FROM CronTrigger
+            WHERE CronJobDetail.Name = :jobName
+        ];
+    }
+}
